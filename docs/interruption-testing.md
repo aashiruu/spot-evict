@@ -4,7 +4,9 @@ Every measurement below is labeled `REAL AWS`, `MOCKED INTERRUPTION`, or `SIMULA
 
 ## Stage 2: Checkpoint Write Latency and Corruption Fallback (REAL AWS)
 
-### Write Latency Across Three State Sizes (`N = 10` writes per size, `us-east-1`)
+### Write Latency Across Three State Sizes (`N = 10` writes per size, run from local WSL2 client to `us-east-1` S3)
+*Note: This benchmark was executed from the local WSL2 client over public internet rather than inside EC2, which accounts for higher median and tail RTTs compared to the `60.31-66.90 ms` in-region EC2-to-S3 emergency flushes measured in Stages 4 and 6.*
+
 | State Padding | Wire Payload | Min Write (ms) | Median Write (ms) | Max Write (ms) | S3 PUTs | S3 DELETEs |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `0 B` (`stage2-bench-0`) | `388 B` | `472.84 ms` | `726.90 ms` | `2,052.46 ms` | `10` | `7` |
@@ -42,47 +44,53 @@ Every measurement below is labeled `REAL AWS`, `MOCKED INTERRUPTION`, or `SIMULA
 | **With DynamoDB Fencing** | `stage5-sigstop-midflight-201948` (N=1) | Woke at `20:27:22.025Z`, failed ownership check (`HEARTBEAT FENCED OUT`), exited `3` (`0` S3 writes) | Acquired `fencing_token=2`, finished `20,000` chunks (`8d01dc8f...`) | **PASS** (exact baseline match) |
 
 ## Stage 6: Strategy Comparison on Real AWS (`REAL AWS`)
-All four runs executed on `t3.micro` Spot (`us-east-1a`, `$0.0025/hr`) for `100,000` chunks (`10,000` rounds/chunk) with one injected FIS Spot interruption (`durationBeforeInterruption=PT2M`) triggered at `t = 45 s` post-launch (`N = 1` per cell to stay within the `$15` monthly budget cap):
+All four runs executed on `t3.micro` Spot (`us-east-1a`, `$0.0025/hr`) for `100,000` chunks (`10,000` rounds/chunk) with one injected FIS Spot interruption (`durationBeforeInterruption=PT2M`, `N = 1` per cell). In Strategies B and D, `terraform/userdata.sh.tftpl` called `shutdown -h now` inside `trap cleanup EXIT`, shutting down Worker 1 immediately after flushing its emergency checkpoint (`0 s` post-notice idle billing):
 
-| Strategy | Run ID | Interruptions | Resumed Chunk | Wasted Chunks | Checkpoints | Checkpoint Overhead | Total Compute | Final Worker | Checksum |
+| Strategy | Run ID | Notice / Kill Elapsed | Resumed Chunk | Wasted Chunks | Checkpoints | Checkpoint Overhead | Total Instance-Sec | End-to-End Wall-Clock | Checksum |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **A: None** | `stage6-A-none-163037` | 1 | 0 | 62,876 | 0 | `0.00 ms` | `427.42 s` | `262.42 s` | PASS |
-| **B: Notice-only** | `stage6-B-notice-only-164121` | 1 | 25,603 | 0 | 1 | `66.90 ms` | `261.68 s` | `195.55 s` | PASS |
-| **C: Periodic (15k)** | `stage6-C-periodic-165042` | 1 | 60,000 | 5,683 | 3 | `249.61 ms` | `270.58 s` | `105.58 s` | PASS |
-| **D: Periodic + notice** | `stage6-D-periodic-plus-notice-165857` | 1 | 33,640 | 0 | 8 | `632.09 ms` | `263.46 s` | `175.27 s` | PASS |
+| **A: None** | `stage6-A-none-163037` | `165.00 s` kill | 0 | 62,876 | 0 | `0.00 ms` | `427.42 s` | `441.06 s` | PASS |
+| **B: Notice-only** | `stage6-B-notice-only-164121` | `66.06 s` notice | 25,603 | 0 | 1 | `66.90 ms` | `261.63 s` | `324.60 s` | PASS |
+| **C: Periodic (15k)** | `stage6-C-periodic-165042` | `165.00 s` kill | 60,000 | 5,683 | 3 | `249.61 ms` | `270.58 s` | `284.22 s` | PASS |
+| **D: Periodic + notice** | `stage6-D-periodic-plus-notice-165857` | `88.12 s` notice | 33,640 | 0 | 8 | `632.09 ms` | `263.40 s` | `303.29 s` | PASS |
 
 ## Stage 7: Simulator Validation and Sweep (`SIMULATED`)
 
 ### Validation Gate Against Real AWS Runs (`+/- 5.0%` Pre-Declared Tolerance)
+*Note: `Stage1-OnDemand-Baseline` (`263.31 s`) is in-sample by construction because `BaseComputeSec` was calibrated from `od-base-1..3`, and Strategies A-D evaluate the fixed `t=45s` schedule against the calibrated constants.*
+
 | Configuration | Reference Run ID | Real Compute (`REAL AWS`) | Simulated Compute (`SIMULATED`) | Relative Error | Gate |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| Stage 1 On-Demand Baseline | `od-base-1..3` (mean) | `263.31 s` | `263.31 s` | `0.00%` | PASS |
+| Stage 1 On-Demand Baseline (in-sample) | `od-base-1..3` (mean) | `263.31 s` | `263.31 s` | `0.00%` | PASS |
 | Strategy A (`none`) | `stage6-A-none-163037` | `427.42 s` | `428.31 s` | `+0.21%` | PASS |
 | Strategy B (`notice-only`) | `stage6-B-notice-only-164121` | `261.68 s` | `263.46 s` | `+0.68%` | PASS |
 | Strategy C (`periodic-15k`) | `stage6-C-periodic-165042` | `270.58 s` | `270.47 s` | `-0.04%` | PASS |
 | Strategy D (`periodic+notice`) | `stage6-D-periodic-plus-notice-165857` | `263.46 s` | `263.94 s` | `+0.18%` | PASS |
 
-### Monte Carlo Sweep Across Checkpoint Intervals and Eviction Rates (`SIMULATED`, `N = 500` trials/cell, 2h base job)
-| Evictions/hr | Checkpoint Interval | Mean Wall Time (`SIMULATED`) | P95 Wall Time (`SIMULATED`) | Wasted Compute % | S3 PUTs | DDB WRUs | On-Demand ($) | Spot Total ($) | Net Savings |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| 0.50 | 10 s | `7,257.4 s` | `7,284.2 s` | `0.00%` | `720.8` | `2,165` | `$0.022578` | `$0.014352` | `36.43%` |
-| 0.50 | 60 s | `7,221.7 s` | `7,248.3 s` | `0.02%` | `120.7` | `1,565` | `$0.022578` | `$0.010562` | `53.22%` |
-| 0.50 | 300 s | `7,219.4 s` | `7,242.5 s` | `0.07%` | `24.8` | `1,470` | `$0.022578` | `$0.009961` | `55.88%` |
-| 0.50 | 600 s | `7,234.2 s` | `7,363.1 s` | `0.28%` | `12.7` | `1,461` | `$0.022578` | `$0.009906` | `56.12%` |
-| 0.50 | Notice-only (`0 s`) | `7,328.1 s` | `7,254.9 s` | `1.59%` | `2.0` | `1,469` | `$0.022578` | `$0.009966` | `55.86%` |
-| 2.00 | 10 s | `7,299.4 s` | `7,349.2 s` | `0.01%` | `722.4` | `2,172` | `$0.022578` | `$0.014417` | `36.14%` |
-| 2.00 | 300 s | `7,284.7 s` | `7,488.6 s` | `0.39%` | `26.4` | `1,482` | `$0.022578` | `$0.010058` | `55.45%` |
-| 2.00 | Notice-only (`0 s`) | `7,540.8 s` | `9,406.6 s` | `3.95%` | `4.9` | `1,512` | `$0.022578` | `$0.010272` | `54.51%` |
-| 8.00 | 10 s | `7,469.5 s` | `7,565.9 s` | `0.05%` | `728.2` | `2,203` | `$0.022578` | `$0.014678` | `34.99%` |
-| 8.00 | 300 s | `7,535.3 s` | `7,839.8 s` | `1.55%` | `33.1` | `1,529` | `$0.022578` | `$0.010433` | `53.79%` |
-| 8.00 | Notice-only (`0 s`) | `7,802.3 s` | `8,966.1 s` | `5.16%` | `17.0` | `1,566` | `$0.022578` | `$0.010695` | `52.63%` |
+### Monte Carlo Sweep Across Notice Capture Assumptions and Eviction Rates (`SIMULATED`, `N = 1,000` trials/cell, `BaseComputeSec = 263.31 s`)
+*Model parameters in `internal/sim/simulator.go`: `BaseComputeSec = 263.31 s`, `CheckpointWriteSec = 0.080 s`, `RestartOverheadSec = 13.64 s`, `NoticeFlushSec = 0.067 s`, `SpotPerHour = $0.0031/hr`, `OnDemandPerHour = $0.0104/hr` (`$0.000761` baseline), `S3PutPerThousand = $0.005`, `DDBWritePerMillion = $1.25`. Real AWS runs caught `3 of 3` (`100%`) of injected notices; `0%`, `50%`, `95%`, and `100%` notice capture probabilities below are sensitivity assumptions.*
 
-- **Agreement with Young-Daly:** Under `0%` IMDSv2 notice (`stage7-sim-sweep-132x50`, `SIMULATED`), empirical wall-clock optima match unadjusted Young-Daly (`sqrt(2 * delta * M)`). Under `95%` IMDSv2 notice capture, effective unannounced failure rate drops by `20x`, shifting the empirical optimum upward to `300 s - 600 s` (`4.47x` unadjusted Young-Daly).
+| Notice Capture Assumption | Evictions/hr | MTBI (s) | Young-Daly `sqrt(2*0.080*MTBI)` | Sim Best Wall Interval | Min Mean Wall (`SIMULATED`) | Sim Best Cost Interval | Min Spot Total (`SIMULATED`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 0.25 | 14,400 s | `48.0 s` | `30 s` | `264.57 s` | `0 s` (none) | `$0.000297` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 0.50 | 7,200 s | `33.9 s` | `60 s` | `264.80 s` | `0 s` (none) | `$0.000298` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 1.00 | 3,600 s | `24.0 s` | `30 s` | `265.76 s` | `0 s` (none) | `$0.000306` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 2.00 | 1,800 s | `17.0 s` | `15 s` | `267.92 s` | `0 s` (none) | `$0.000318` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 4.00 | 900 s | `12.0 s` | `20 s` | `270.59 s` | `120 s` | `$0.000331` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 8.00 | 450 s | `8.5 s` | `10 s` | `276.48 s` | `60 s` | `$0.000347` |
+| `50%` (`IMDSV2_NOTICE_50PCT`) | 0.50 | 7,200 s | `33.9 s` | `60 s` | `264.63 s` | `0 s` (notice-only) | `$0.000298` |
+| `50%` (`IMDSV2_NOTICE_50PCT`) | 2.00 | 1,800 s | `17.0 s` | `20 s` | `267.11 s` | `0 s` (notice-only) | `$0.000305` |
+| `50%` (`IMDSV2_NOTICE_50PCT`) | 8.00 | 450 s | `8.5 s` | `10 s` | `274.49 s` | `120 s` | `$0.000332` |
+| `95%` (`IMDSV2_NOTICE_95PCT`) | 0.50 | 7,200 s | `33.9 s` | `0 s` | `263.86 s` | `0 s` (notice-only) | `$0.000294` |
+| `95%` (`IMDSV2_NOTICE_95PCT`) | 2.00 | 1,800 s | `17.0 s` | `45 s` | `265.84 s` | `0 s` (notice-only) | `$0.000296` |
+| `95%` (`IMDSV2_NOTICE_95PCT`) | 8.00 | 450 s | `8.5 s` | `45 s` | `272.02 s` | `0 s` (notice-only) | `$0.000302` |
+| `100%` (`IMDSV2_NOTICE_100PCT`) | 0.50 | 7,200 s | `33.9 s` | `0 s` | `263.75 s` | `0 s` (notice-only) | `$0.000294` |
+| `100%` (`IMDSV2_NOTICE_100PCT`) | 2.00 | 1,800 s | `17.0 s` | `0 s` | `265.26 s` | `0 s` (notice-only) | `$0.000295` |
+| `100%` (`IMDSV2_NOTICE_100PCT`) | 8.00 | 450 s | `8.5 s` | `0 s` | `271.15 s` | `0 s` (notice-only) | `$0.000299` |
 
 ## Stage 8: Computed vs. Billed Cost Accounting
 
 ### Per-Run Marginal Resource Cost (`REAL AWS`, `100,000` chunks, `us-east-1a`)
-- `t3.micro` On-Demand rate: `$0.0104/hr` (`$0.0000028889/s`); `t3.micro` Spot rate during runs (`DescribeSpotPriceHistory`): `$0.0025/hr` (`$0.0000006944/s`, `76.0%` nominal rate discount).
+- `t3.micro` On-Demand rate: `$0.0104/hr` (`$0.0000028889/s`); `t3.micro` Spot rate during Stage 6 runs (`DescribeSpotPriceHistory`): `$0.0025/hr` (`$0.0000006944/s`, `76.0%` nominal rate discount).
 - S3 Standard PUT: `$0.005 / 1,000` (`$0.000005/PUT`); DynamoDB On-Demand WRU: `$1.25 / 1,000,000`.
 
 | Strategy (`REAL AWS`) | Compute Cost | S3 + DDB API Cost | Total Marginal Run Cost | Net Saving vs On-Demand |
@@ -95,9 +103,9 @@ All four runs executed on `t3.micro` Spot (`us-east-1a`, `$0.0025/hr`) for `100,
 
 ### Where Net Saving Turns Negative
 1. **Including FIS fault-injection fees:** Each 2-minute AWS FIS interruption experiment bills `2 action-minutes * $0.10 = $0.200000`, which exceeds the `$0.000761` On-Demand run cost by `263x` (FIS is a synthetic test-harness cost only).
-2. **Hyper-frequent S3 checkpointing (`< 5.8 s` interval on `t3.micro`):** At 1 checkpoint/second (`263` PUTs = `$0.001315`), S3 API charges alone exceed the `$0.000761` On-Demand baseline even with zero interruptions.
+2. **Hyper-frequent S3 checkpointing on `t3.micro`:** On our `263.31 s` job (`$0.000761` On-Demand baseline, `$0.000183` Spot compute at `$0.0025/hr`), Spot compute plus S3 PUTs (`$0.000005/PUT`) exceeds the `$0.000761` On-Demand cost once S3 PUTs exceed `115` calls (`< 2.3 s` checkpoint interval), and S3 PUTs alone exceed `$0.000761` above `152` calls (`< 1.7 s` checkpoint interval).
 3. **Extreme eviction churn (`> 243 evictions/hr` in `SIMULATED` model):** Once average time between interruptions approaches the `13.64 s` ASG replacement boot overhead, no forward progress occurs.
 
-### Computed Cost vs. Cost Explorer Billed Cost (`2026-11-23` to `2026-11-29`)
-- **Cost Explorer Billed (`ce:GetCostAndUsage`):** `$0.00 USD` across `2026-11-23` through `2026-11-29` (`UsageQuantity` recorded: `132.40` on Nov 23, `1457.51` on Nov 24, `319.01` on Nov 25, `739.17` on Nov 26, `37.00` on Nov 27, `32.00` on Nov 28).
-- **Cause of Gap:** AWS Free Tier absorbed all `t3.micro` compute hours, S3 API requests, and DynamoDB writes on the account, and inactive cost allocation tags grouped usage under `project$` rather than `project$spot-evict`.
+### Computed Cost vs. Cost Explorer Billed Cost (`2026-11-22` to `2026-11-29`)
+- **Cost Explorer Billed (`ce:GetCostAndUsage` and Billing Console):** `-$0.00 USD` across `2026-11-22` through `2026-11-29` across all 12 active services (`UsageQuantity` recorded: `132.40` on Nov 23, `1457.51` on Nov 24, `319.01` on Nov 25, `739.17` on Nov 26, `37.00` on Nov 27, `32.00` on Nov 28).
+- **Cause of Gap:** AWS Free Tier and account credits netted out both the `< $0.01` EC2/S3/DynamoDB resource usage and the `~$1.20` expected gross FIS experiment charges across the 6+ injected interruption runs, and inactive cost allocation tags grouped usage under `project$` rather than `project$spot-evict`.

@@ -25,11 +25,11 @@ Three independent local executions produced identical SHA-256 digests:
 | `od-base-1` | `i-009b14973f9ba766b` | `260.99 s` | `383.16` | `$0.000754` | `666214f8...53e99a` (PASS) |
 | `od-base-2` | `i-0a61a67f6ffdec9da` | `262.28 s` | `381.27` | `$0.000758` | `666214f8...53e99a` (PASS) |
 | `od-base-3` | `i-0ecb3456260efcb95` | `266.65 s` | `375.02` | `$0.000771` | `666214f8...53e99a` (PASS) |
-| **Summary (N=3)** | — | **Median `262.28 s` (`260.99 s` to `266.65 s`, mean `263.31 s`)** | **Mean `379.82`** | **Mean `$0.000761`** | **3 of 3 PASS** |
-
+| **Summary (N=3)** | N/A | **Median `262.28 s` (`260.99 s` to `266.65 s`, mean `263.31 s`)** | **Mean `379.82`** | **Mean `$0.000761`** | **3 of 3 PASS** |
 
 ## CI Verification (`.github/workflows/ci.yml`)
 Verified locally and in GitHub Actions without AWS credentials:
+
 ```text
 $ go vet ./... && go test -v ./... && terraform -chdir=terraform fmt -check && terraform -chdir=terraform validate
 === RUN   TestCheckpointSaveResumeAndFallbackOnCorruption
@@ -46,12 +46,15 @@ $ go vet ./... && go test -v ./... && terraform -chdir=terraform fmt -check && t
 --- PASS: TestSkippedOrRepeatedChunkChangesHash (0.02s)
 Success! The configuration is valid.
 ```
+
 ## Stage 10: Final Teardown and Orphan Check
-Executed `./scripts/teardown.sh` and `./scripts/orphan-check.sh` on 2026-11-29:
+Executed `./scripts/teardown.sh` and `./scripts/orphan-check.sh` on `2026-11-29`:
+
 ```text
 $ ./scripts/orphan-check.sh
 Checking running/pending EC2 instances tagged project=spot-evict...
 Checking Auto Scaling Groups with prefix spot-evict-...
 Checking unattached EBS volumes tagged project=spot-evict...
 ```
+
 All three checks returned empty tables (`0` running/stopped EC2 instances, `0` Auto Scaling Groups, `0` unattached EBS volumes).
