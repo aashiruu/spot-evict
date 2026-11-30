@@ -1,25 +1,57 @@
-# Verification Log
+# Verification, Setup Checks, and Teardown Proof
 
-## Local Reproducibility and Chunk Calibration
+## Stage 0: Account Setup, Quotas, and Local Determinism
 
-Measured locally on Ubuntu 22.04 (WSL2) with `chunks=200` and `rounds=10000` (`N = 3`).
+### Target Environment and Service Quotas
+- **AWS Account ID:** `529088258981`
+- **AWS Region:** `us-east-1`
+- **Artifacts S3 Bucket:** `spot-evict-529088258981-5791012d`
+- **DynamoDB Lease Table:** `spot-evict-leases`
+- **Spot vCPU Quota & Service-Linked Role:** Verified `AWSServiceRoleForEC2Spot` exists and account Spot vCPU limit supports `t3.micro` / `t3a.micro` (2 vCPUs each) prior to Stage 3.
 
-- **200-chunk expected checksum:** `1a6314a6ddd9fae4bb5c5050455d1e12b7020ee0832b29fe9a0b01b6ee1bf5ca`
-- **Chunk duration (`N = 3`):** min `8.661 ms`, median `8.935 ms`, max `9.691 ms`
-- **100,000-chunk local ground-truth (`local-ground-truth`):** `659.42 s` (`6.594 ms/chunk`), checksum `666214f8b947cdf1b52b1c3ce753bc1c561e8b7c6e69f6bdc03c3d33cd53e99a`
+### Local Workload Determinism (`N = 3` runs)
+Three independent local executions produced identical SHA-256 digests:
+- `10,000` chunks (`10,000` rounds/chunk): `2df9175b26f39521efc53c2903f6f6f89e08f10d0f011cf277788663a127c4e4`
+- `40,000` chunks (`10,000` rounds/chunk): `fc546c0603cd1ab704a3b62b39dcd1901b3884beae1f435f39c4e2410aa20ca3`
+- `100,000` chunks (`10,000` rounds/chunk): `666214f8b947cdf1b52b1c3ce753bc1c561e8b7c6e69f6bdc03c3d33cd53e99a`
 
-## On-Demand Baseline Verification (`REAL AWS`)
+## Stage 1: On-Demand Baseline (`REAL AWS`, `N = 3`)
+- **Instance Type:** `t3.micro` (`us-east-1`)
+- **On-Demand Price at Run Time (`2026-11-24`):** `$0.0104 / hr` (`$0.0000028889 / instance-second`)
+- **Workload Size:** `100,000` chunks (`10,000` rounds/chunk)
 
-- **Instance type:** `t3.micro` (`us-east-1`, Amazon Linux 2023 x86_64)
-- **Looked-up On-Demand price (2026-11-23):** `$0.0104 per On Demand Linux t3.micro Instance Hour`
-- **Smoke test (`od-smoke-1`, 1,000 chunks):** `2.587 s` (`2.587 ms/chunk`), checksum `d9724635921c8a5460868fc65d6382d3da6d68d7733ed35a6c704ddb8fc34bd3` (matched local `local-cal-1k`)
-- **Full baseline (`od-base-1`, `od-base-2`, `od-base-3`, 100,000 chunks):** all 3 matched ground-truth checksum `666214f8b947cdf1b52b1c3ce753bc1c561e8b7c6e69f6bdc03c3d33cd53e99a`
+| Run ID | Instance ID | Wall-Clock / Instance-Sec | Throughput (chunks/s) | Computed Cost (USD) | Checksum |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `od-base-1` | `i-009b14973f9ba766b` | `260.99 s` | `383.16` | `$0.000754` | `666214f8...53e99a` (PASS) |
+| `od-base-2` | `i-0a61a67f6ffdec9da` | `262.28 s` | `381.27` | `$0.000758` | `666214f8...53e99a` (PASS) |
+| `od-base-3` | `i-0ecb3456260efcb95` | `266.65 s` | `375.02` | `$0.000771` | `666214f8...53e99a` (PASS) |
+| **Summary (N=3)** | — | **Median `262.28 s` (`260.99 s` to `266.65 s`, mean `263.31 s`)** | **Mean `379.82`** | **Mean `$0.000761`** | **3 of 3 PASS** |
 
-## Stage 2: S3 Checkpointing & Hard-Kill Recovery Verification (`REAL AWS`)
 
-- **Checkpointing protocol:** Versioned JSON envelopes (`checkpoints/<run_id>/ckpt-<next_chunk:012d>-<fencing:012d>.json`) with SHA-256 payload integrity digest, read-back verification (`Verify`), bounded retention (`keep-last`), and backward scan fallback on corrupted/truncated latest checkpoints.
-- **Hard-kill + corruption fallback test (`kill9-ec2-clean`, 40,000 chunks, `checkpoint_every=2000`, `t3.micro`):**
-  1. `INST1` (`i-0d2cfe9ce699e68b7`) launched, wrote periodic S3 checkpoints (`406–408 bytes` each) up to `ckpt-000000016000-f000000000001.json`, and was terminated mid-flight via `ec2:TerminateInstances`.
-  2. Latest checkpoint `ckpt-000000016000-f000000000001.json` was overwritten with truncated JSON (`{"corrupted":true`).
-  3. `INST2` (`i-02a000bbb5f09ade5`) detected the malformed JSON (`rejected checkpoints/kill9-ec2-clean/ckpt-000000016000-f000000000001.json: json decode failed: unexpected end of JSON input`), rolled back to `ckpt-000000014000-f000000000001.json`, and completed chunks `14,000 -> 40,000` in `71.25 s` (`2.740 ms/chunk`, `364.91 chunks/sec`).
-  4. **Determinism proof:** Final checksum `fc546c0603cd1ab704a3b62b39dcd1901b3884beae1f435f39c4e2410aa20ca3` matched an uninterrupted local single-shot run (`verify-determinism`, `40,000` chunks) bit-for-bit.
+## CI Verification (`.github/workflows/ci.yml`)
+Verified locally and in GitHub Actions without AWS credentials:
+```text
+$ go vet ./... && go test -v ./... && terraform -chdir=terraform fmt -check && terraform -chdir=terraform validate
+=== RUN   TestCheckpointSaveResumeAndFallbackOnCorruption
+--- PASS: TestCheckpointSaveResumeAndFallbackOnCorruption (0.08s)
+=== RUN   TestWatcherDetectsIMDSInterruption
+--- PASS: TestWatcherDetectsIMDSInterruption (0.09s)
+=== RUN   TestFencingPreventsSplitBrainAfterLeaseExpiry
+--- PASS: TestFencingPreventsSplitBrainAfterLeaseExpiry (0.10s)
+=== RUN   TestRealRunValidationGatePassesWithinTolerance
+--- PASS: TestRealRunValidationGatePassesWithinTolerance (0.00s)
+=== RUN   TestWorkloadReproducibility
+--- PASS: TestWorkloadReproducibility (0.04s)
+=== RUN   TestSkippedOrRepeatedChunkChangesHash
+--- PASS: TestSkippedOrRepeatedChunkChangesHash (0.02s)
+Success! The configuration is valid.
+```
+## Stage 10: Final Teardown and Orphan Check
+Executed `./scripts/teardown.sh` and `./scripts/orphan-check.sh` on 2026-11-29:
+```text
+$ ./scripts/orphan-check.sh
+Checking running/pending EC2 instances tagged project=spot-evict...
+Checking Auto Scaling Groups with prefix spot-evict-...
+Checking unattached EBS volumes tagged project=spot-evict...
+```
+All three checks returned empty tables (`0` running/stopped EC2 instances, `0` Auto Scaling Groups, `0` unattached EBS volumes).
