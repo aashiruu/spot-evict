@@ -3,9 +3,9 @@
 ## Stage 0: Account Setup, Quotas, and Local Determinism
 
 ### Target Environment and Service Quotas
-- **AWS Account ID:** `529088258981`
+- **AWS Account ID:** `<AWS_ACCOUNT_ID>` (redacted for public repository hygiene)
 - **AWS Region:** `us-east-1`
-- **Artifacts S3 Bucket:** `spot-evict-529088258981-5791012d`
+- **Artifacts S3 Bucket:** `spot-evict-<AWS_ACCOUNT_ID>-<suffix>`
 - **DynamoDB Lease Table:** `spot-evict-leases`
 - **Spot vCPU Quota & Service-Linked Role:** Verified `AWSServiceRoleForEC2Spot` exists and account Spot vCPU limit supports `t3.micro` / `t3a.micro` (2 vCPUs each) prior to Stage 3.
 
@@ -20,12 +20,12 @@ Three independent local executions produced identical SHA-256 digests:
 - **On-Demand Price at Run Time (`2026-11-24`):** `$0.0104 / hr` (`$0.0000028889 / instance-second`)
 - **Workload Size:** `100,000` chunks (`10,000` rounds/chunk)
 
-| Run ID | Instance ID | Wall-Clock / Instance-Sec | Throughput (chunks/s) | Computed Cost (USD) | Checksum |
+| Run ID | Instance ID | Wall-Clock / Instance-Sec | Throughput (chunks/s) | Compute Cost (USD) | Checksum |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | `od-base-1` | `i-009b14973f9ba766b` | `260.99 s` | `383.16` | `$0.000754` | `666214f8...53e99a` (PASS) |
 | `od-base-2` | `i-0a61a67f6ffdec9da` | `262.28 s` | `381.27` | `$0.000758` | `666214f8...53e99a` (PASS) |
 | `od-base-3` | `i-0ecb3456260efcb95` | `266.65 s` | `375.02` | `$0.000771` | `666214f8...53e99a` (PASS) |
-| **Summary (N=3)** | N/A | **Median `262.28 s` (`260.99 s` to `266.65 s`, mean `263.31 s`)** | **Mean `379.82`** | **Mean `$0.000761`** | **3 of 3 PASS** |
+| **Summary (N=3)** | N/A | **Median `262.28 s` (`260.99 s` to `266.65 s`, mean `263.31 s`)** | **Mean `379.82`** | **Mean `$0.000761` (`$0.000827` with DDB WRUs)** | **3 of 3 PASS** |
 
 ## CI Verification (`.github/workflows/ci.yml`)
 Verified locally and in GitHub Actions without AWS credentials:

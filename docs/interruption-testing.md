@@ -44,68 +44,78 @@ Every measurement below is labeled `REAL AWS`, `MOCKED INTERRUPTION`, or `SIMULA
 | **With DynamoDB Fencing** | `stage5-sigstop-midflight-201948` (N=1) | Woke at `20:27:22.025Z`, failed ownership check (`HEARTBEAT FENCED OUT`), exited `3` (`0` S3 writes) | Acquired `fencing_token=2`, finished `20,000` chunks (`8d01dc8f...`) | **PASS** (exact baseline match) |
 
 ## Stage 6: Strategy Comparison on Real AWS (`REAL AWS`)
-All four runs executed on `t3.micro` Spot (`us-east-1a`, `$0.0025/hr`) for `100,000` chunks (`10,000` rounds/chunk) with one injected FIS Spot interruption (`durationBeforeInterruption=PT2M`, `N = 1` per cell). In Strategies B and D, `terraform/userdata.sh.tftpl` called `shutdown -h now` inside `trap cleanup EXIT`, shutting down Worker 1 immediately after flushing its emergency checkpoint (`0 s` post-notice idle billing):
+All four runs executed on `t3.micro` Spot (`us-east-1a`, `$0.0025/hr`) for `100,000` chunks (`10,000` rounds/chunk) with one injected FIS Spot interruption (`durationBeforeInterruption=PT2M`, `N = 1` per cell).
 
 | Strategy | Run ID | Notice / Kill Elapsed | Resumed Chunk | Wasted Chunks | Checkpoints | Checkpoint Overhead | Total Instance-Sec | End-to-End Wall-Clock | Checksum |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **A: None** | `stage6-A-none-163037` | `165.00 s` kill | 0 | 62,876 | 0 | `0.00 ms` | `427.42 s` | `441.06 s` | PASS |
+| **A: None** | `stage6-A-none-163037` | `165.00 s` kill* | 0 | 62,876 | 0 | `0.00 ms` | `427.42 s` | `441.06 s` | PASS |
 | **B: Notice-only** | `stage6-B-notice-only-164121` | `66.06 s` notice | 25,603 | 0 | 1 | `66.90 ms` | `261.63 s` | `324.60 s` | PASS |
-| **C: Periodic (15k)** | `stage6-C-periodic-165042` | `165.00 s` kill | 60,000 | 5,683 | 3 | `249.61 ms` | `270.58 s` | `284.22 s` | PASS |
+| **C: Periodic (15k)** | `stage6-C-periodic-165042` | `165.00 s` kill* | 60,000 | 5,683 | 3 | `249.61 ms` | `270.58 s` | `284.22 s` | PASS |
 | **D: Periodic + notice** | `stage6-D-periodic-plus-notice-165857` | `88.12 s` notice | 33,640 | 0 | 8 | `632.09 ms` | `263.40 s` | `303.29 s` | PASS |
+
+*\*In A and C, `W1` did not flush an event log before hard Spot termination (`165.00 s` active runtime and `13.64 s` ASG reclaim gap are calibrated from the Stage 3/4 Spot reclaim measurements). In B and D, `W1` flushed its event log and called `shutdown -h now` inside `userdata.sh.tftpl`.*
+
+### Replacement Gap Decomposition in Strategies B and D (`REAL AWS`, from `boot_script_started_at` and `worker_launch_at`)
+| Replacement Phase | Strategy B (`stage6-B-notice-only-164121`) | Strategy D (`stage6-D-periodic-plus-notice-165857`) | Notes |
+| :--- | :---: | :---: | :--- |
+| OS Shutdown + ASG Health Check + EC2 Launch + OS Boot | `61.46 s` (`16:43:19.164Z` to `16:44:20.625Z`) | `38.44 s` (`17:01:14.560Z` to `17:01:53.001Z`) | `23.02 s` variance comes from periodic ASG `EC2` health-check polling after `shutdown -h now` |
+| User-Data Init (IMDSv2 + S3 binary download) | `1.39 s` (`16:44:20.625Z` to `16:44:22.010Z`) | `1.32 s` (`17:01:53.001Z` to `17:01:54.320Z`) | Consistent across runs |
+| Worker Init + Lease Acquire + S3 Checkpoint Load | `0.14 s` (`16:44:22.010Z` to `16:44:22.153Z`) | `0.13 s` (`17:01:54.320Z` to `17:01:54.452Z`) | Consistent across runs |
+| **Total Replacement Gap (`W1` exit to `W2` resume)** | **`62.99 s`** | **`39.89 s`** | Slower than `13.64 s` Spot reclaim |
 
 ## Stage 7: Simulator Validation and Sweep (`SIMULATED`)
 
-### Validation Gate Against Real AWS Runs (`+/- 5.0%` Pre-Declared Tolerance)
-*Note: `Stage1-OnDemand-Baseline` (`263.31 s`) is in-sample by construction because `BaseComputeSec` was calibrated from `od-base-1..3`, and Strategies A-D evaluate the fixed `t=45s` schedule against the calibrated constants.*
+### Validation Gate Against Real AWS Runs (`+/- 5.0%` Pre-Declared Tolerance, Compute-Seconds)
+*Note: The simulator validates total compute-seconds using the fixed `13.64 s` Spot-reclaim replacement gap (`RestartOverheadSec`); wall-clock predictions from the sweep do not model the `39.89-62.97 s` OS self-shutdown gap. `Stage1-OnDemand-Baseline` (`263.31 s`) is in-sample by construction.*
 
 | Configuration | Reference Run ID | Real Compute (`REAL AWS`) | Simulated Compute (`SIMULATED`) | Relative Error | Gate |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | Stage 1 On-Demand Baseline (in-sample) | `od-base-1..3` (mean) | `263.31 s` | `263.31 s` | `0.00%` | PASS |
 | Strategy A (`none`) | `stage6-A-none-163037` | `427.42 s` | `428.31 s` | `+0.21%` | PASS |
-| Strategy B (`notice-only`) | `stage6-B-notice-only-164121` | `261.68 s` | `263.46 s` | `+0.68%` | PASS |
+| Strategy B (`notice-only`) | `stage6-B-notice-only-164121` | `261.63 s` | `263.46 s` | `+0.70%` | PASS |
 | Strategy C (`periodic-15k`) | `stage6-C-periodic-165042` | `270.58 s` | `270.47 s` | `-0.04%` | PASS |
-| Strategy D (`periodic+notice`) | `stage6-D-periodic-plus-notice-165857` | `263.46 s` | `263.94 s` | `+0.18%` | PASS |
+| Strategy D (`periodic+notice`) | `stage6-D-periodic-plus-notice-165857` | `263.40 s` | `263.94 s` | `+0.21%` | PASS |
 
 ### Monte Carlo Sweep Across Notice Capture Assumptions and Eviction Rates (`SIMULATED`, `N = 1,000` trials/cell, `BaseComputeSec = 263.31 s`)
-*Model parameters in `internal/sim/simulator.go`: `BaseComputeSec = 263.31 s`, `CheckpointWriteSec = 0.080 s`, `RestartOverheadSec = 13.64 s`, `NoticeFlushSec = 0.067 s`, `SpotPerHour = $0.0031/hr`, `OnDemandPerHour = $0.0104/hr` (`$0.000761` baseline), `S3PutPerThousand = $0.005`, `DDBWritePerMillion = $1.25`. Real AWS runs caught `3 of 3` (`100%`) of injected notices; `0%`, `50%`, `95%`, and `100%` notice capture probabilities below are sensitivity assumptions.*
+*Model parameters in `internal/sim/simulator.go`: `BaseComputeSec = 263.31 s`, `CheckpointWriteSec = 0.080 s` (mean periodic S3 PUT latency from Stages 6C/6D: `79-83 ms`), `RestartOverheadSec = 13.64 s`, `NoticeFlushSec = 0.067 s`, `SpotPerHour = $0.0031/hr`, `OnDemandPerHour = $0.0104/hr`, `S3PutPerThousand = $0.005`, `DDBWritePerMillion = $1.25`. Real AWS runs caught `3 of 3` (`100%`) of injected notices; `0%`, `50%`, `95%`, and `100%` notice capture probabilities below are sensitivity assumptions. Best and second-best wall-clock intervals differ by `0.01 s` to `0.84 s` across `N = 1,000` trials, so flat regions around the optimum lie within Monte Carlo sampling noise.*
 
-| Notice Capture Assumption | Evictions/hr | MTBI (s) | Young-Daly `sqrt(2*0.080*MTBI)` | Sim Best Wall Interval | Min Mean Wall (`SIMULATED`) | Sim Best Cost Interval | Min Spot Total (`SIMULATED`) |
+| Notice Capture Assumption | Evictions/hr | MTBI (s) | Young-Daly `sqrt(2*0.080*MTBI)` | Sim Best Wall (vs 2nd Best) | Min Mean Wall (`SIMULATED`) | Sim Best Cost (vs 2nd Best) | Min Spot Total (`SIMULATED`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `0%` (`CRASH_STOP_NO_NOTICE`) | 0.25 | 14,400 s | `48.0 s` | `30 s` | `264.57 s` | `0 s` (none) | `$0.000297` |
-| `0%` (`CRASH_STOP_NO_NOTICE`) | 0.50 | 7,200 s | `33.9 s` | `60 s` | `264.80 s` | `0 s` (none) | `$0.000298` |
-| `0%` (`CRASH_STOP_NO_NOTICE`) | 1.00 | 3,600 s | `24.0 s` | `30 s` | `265.76 s` | `0 s` (none) | `$0.000306` |
-| `0%` (`CRASH_STOP_NO_NOTICE`) | 2.00 | 1,800 s | `17.0 s` | `15 s` | `267.92 s` | `0 s` (none) | `$0.000318` |
-| `0%` (`CRASH_STOP_NO_NOTICE`) | 4.00 | 900 s | `12.0 s` | `20 s` | `270.59 s` | `120 s` | `$0.000331` |
-| `0%` (`CRASH_STOP_NO_NOTICE`) | 8.00 | 450 s | `8.5 s` | `10 s` | `276.48 s` | `60 s` | `$0.000347` |
-| `50%` (`IMDSV2_NOTICE_50PCT`) | 0.50 | 7,200 s | `33.9 s` | `60 s` | `264.63 s` | `0 s` (notice-only) | `$0.000298` |
-| `50%` (`IMDSV2_NOTICE_50PCT`) | 2.00 | 1,800 s | `17.0 s` | `20 s` | `267.11 s` | `0 s` (notice-only) | `$0.000305` |
-| `50%` (`IMDSV2_NOTICE_50PCT`) | 8.00 | 450 s | `8.5 s` | `10 s` | `274.49 s` | `120 s` | `$0.000332` |
-| `95%` (`IMDSV2_NOTICE_95PCT`) | 0.50 | 7,200 s | `33.9 s` | `0 s` | `263.86 s` | `0 s` (notice-only) | `$0.000294` |
-| `95%` (`IMDSV2_NOTICE_95PCT`) | 2.00 | 1,800 s | `17.0 s` | `45 s` | `265.84 s` | `0 s` (notice-only) | `$0.000296` |
-| `95%` (`IMDSV2_NOTICE_95PCT`) | 8.00 | 450 s | `8.5 s` | `45 s` | `272.02 s` | `0 s` (notice-only) | `$0.000302` |
-| `100%` (`IMDSV2_NOTICE_100PCT`) | 0.50 | 7,200 s | `33.9 s` | `0 s` | `263.75 s` | `0 s` (notice-only) | `$0.000294` |
-| `100%` (`IMDSV2_NOTICE_100PCT`) | 2.00 | 1,800 s | `17.0 s` | `0 s` | `265.26 s` | `0 s` (notice-only) | `$0.000295` |
-| `100%` (`IMDSV2_NOTICE_100PCT`) | 8.00 | 450 s | `8.5 s` | `0 s` | `271.15 s` | `0 s` (notice-only) | `$0.000299` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 0.25 | 14,400 s | `48.0 s` | `30 s` (`60 s`, `+0.10 s`) | `264.57 s` | `0 s` (`300 s`, `+$0.000007`) | `$0.000297` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 0.50 | 7,200 s | `33.9 s` | `60 s` (`45 s`, `+0.06 s`) | `264.80 s` | `0 s` (`600 s`, `+$0.000007`) | `$0.000298` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 1.00 | 3,600 s | `24.0 s` | `30 s` (`15 s`, `+0.40 s`) | `265.76 s` | `0 s` (`300 s`, `+$0.000005`) | `$0.000306` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 2.00 | 1,800 s | `17.0 s` | `15 s` (`20 s`, `+0.04 s`) | `267.92 s` | `0 s` (`300 s`, `+$0.000003`) | `$0.000318` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 4.00 | 900 s | `12.0 s` | `20 s` (`10 s`, `+0.84 s`) | `270.59 s` | `120 s` (`60 s`, `+$0.000005`) | `$0.000331` |
+| `0%` (`CRASH_STOP_NO_NOTICE`) | 8.00 | 450 s | `8.5 s` | `10 s` (`5 s`, `+0.52 s`) | `276.48 s` | `60 s` (`45 s`, `+$0.000001`) | `$0.000347` |
+| `50%` (`IMDSV2_NOTICE_50PCT`) | 0.50 | 7,200 s | `33.9 s` | `60 s` (`45 s`, `+0.02 s`) | `264.63 s` | `0 s` (`300 s`, `+$0.000008`) | `$0.000298` |
+| `50%` (`IMDSV2_NOTICE_50PCT`) | 2.00 | 1,800 s | `17.0 s` | `20 s` (`15 s`, `+0.44 s`) | `267.11 s` | `0 s` (`300 s`, `+$0.000005`) | `$0.000305` |
+| `50%` (`IMDSV2_NOTICE_50PCT`) | 8.00 | 450 s | `8.5 s` | `10 s` (`15 s`, `+0.81 s`) | `274.49 s` | `120 s` (`0 s`, `+$0.000006`) | `$0.000332` |
+| `95%` (`IMDSV2_NOTICE_95PCT`) | 0.50 | 7,200 s | `33.9 s` | `0 s` (`300 s`, `+0.08 s`) | `263.86 s` | `0 s` (`300 s`, `+$0.000008`) | `$0.000294` |
+| `95%` (`IMDSV2_NOTICE_95PCT`) | 2.00 | 1,800 s | `17.0 s` | `45 s` (`0 s`, `+0.06 s`) | `265.84 s` | `0 s` (`600 s`, `+$0.000007`) | `$0.000296` |
+| `95%` (`IMDSV2_NOTICE_95PCT`) | 8.00 | 450 s | `8.5 s` | `45 s` (`60 s`, `+0.43 s`) | `272.02 s` | `0 s` (`300 s`, `+$0.000008`) | `$0.000302` |
+| `100%` (`IMDSV2_NOTICE_100PCT`) | 0.50 | 7,200 s | `33.9 s` | `0 s` (`300 s`, `+0.04 s`) | `263.75 s` | `0 s` (`300 s`, `+$0.000008`) | `$0.000294` |
+| `100%` (`IMDSV2_NOTICE_100PCT`) | 2.00 | 1,800 s | `17.0 s` | `0 s` (`60 s`, `+0.24 s`) | `265.26 s` | `0 s` (`300 s`, `+$0.000008`) | `$0.000295` |
+| `100%` (`IMDSV2_NOTICE_100PCT`) | 8.00 | 450 s | `8.5 s` | `0 s` (`120 s`, `+0.26 s`) | `271.15 s` | `0 s` (`300 s`, `+$0.000008`) | `$0.000299` |
 
 ## Stage 8: Computed vs. Billed Cost Accounting
 
-### Per-Run Marginal Resource Cost (`REAL AWS`, `100,000` chunks, `us-east-1a`)
+### Per-Run Marginal Resource Cost (`REAL AWS`, `100,000` chunks, `us-east-1a`, Aligned Compute + S3 + DynamoDB Basis)
 - `t3.micro` On-Demand rate: `$0.0104/hr` (`$0.0000028889/s`); `t3.micro` Spot rate during Stage 6 runs (`DescribeSpotPriceHistory`): `$0.0025/hr` (`$0.0000006944/s`, `76.0%` nominal rate discount).
-- S3 Standard PUT: `$0.005 / 1,000` (`$0.000005/PUT`); DynamoDB On-Demand WRU: `$1.25 / 1,000,000`.
+- S3 Standard PUT: `$0.005 / 1,000` (`$0.000005/PUT`); DynamoDB On-Demand WRU: `$1.25 / 1,000,000` (`$0.00000125/WRU` across lease acquires, `5 s` heartbeats, and pre-checkpoint ownership checks).
 
-| Strategy (`REAL AWS`) | Compute Cost | S3 + DDB API Cost | Total Marginal Run Cost | Net Saving vs On-Demand |
-| :--- | :---: | :---: | :---: | :---: |
-| On-Demand Baseline (`od-base-1..3` mean) | `$0.000761` | `$0.000000` | `$0.000761` | Baseline |
-| Strategy A: None (`stage6-A-none-163037`) | `$0.000297` | `$0.000000` | `$0.000297` | `61.0%` |
-| Strategy B: Notice-only (`stage6-B-notice-only-164121`) | `$0.000182` | `$0.000010` | `$0.000192` | `74.8%` |
-| Strategy C: Periodic (`stage6-C-periodic-165042`) | `$0.000188` | `$0.000020` | `$0.000208` | `72.7%` |
-| Strategy D: Periodic + notice (`stage6-D-periodic-plus-notice-165857`) | `$0.000183` | `$0.000045` | `$0.000228` | `70.0%` |
+| Strategy (`REAL AWS`) | Compute Cost | S3 API Cost | DynamoDB Lease WRUs (Cost) | Total Marginal Run Cost | Net Saving vs On-Demand |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| On-Demand Baseline (`od-base-1..3` mean) | `$0.000761` | `$0.000000` | `53 WRUs` (`$0.000066`) | `$0.000827` | Baseline |
+| Strategy A: None (`stage6-A-none-163037`) | `$0.000297` | `$0.000000` | `87 WRUs` (`$0.000109`) | `$0.000406` | `50.9%` |
+| Strategy B: Notice-only (`stage6-B-notice-only-164121`) | `$0.000182` | `$0.000010` | `55 WRUs` (`$0.000069`) | `$0.000261` | `68.4%` |
+| Strategy C: Periodic (`stage6-C-periodic-165042`) | `$0.000188` | `$0.000040` | `63 WRUs` (`$0.000079`) | `$0.000307` | `62.9%` |
+| Strategy D: Periodic + notice (`stage6-D-periodic-plus-notice-165857`) | `$0.000183` | `$0.000045` | `62 WRUs` (`$0.000078`) | `$0.000306` | `63.0%` |
 
 ### Where Net Saving Turns Negative
-1. **Including FIS fault-injection fees:** Each 2-minute AWS FIS interruption experiment bills `2 action-minutes * $0.10 = $0.200000`, which exceeds the `$0.000761` On-Demand run cost by `263x` (FIS is a synthetic test-harness cost only).
-2. **Hyper-frequent S3 checkpointing on `t3.micro`:** On our `263.31 s` job (`$0.000761` On-Demand baseline, `$0.000183` Spot compute at `$0.0025/hr`), Spot compute plus S3 PUTs (`$0.000005/PUT`) exceeds the `$0.000761` On-Demand cost once S3 PUTs exceed `115` calls (`< 2.3 s` checkpoint interval), and S3 PUTs alone exceed `$0.000761` above `152` calls (`< 1.7 s` checkpoint interval).
+1. **Including FIS fault-injection fees:** Each 2-minute AWS FIS interruption experiment bills `2 action-minutes * $0.10 = $0.200000`, which exceeds the `$0.000827` On-Demand run cost by `242x` (FIS is a synthetic test-harness cost only).
+2. **Hyper-frequent S3 checkpointing on `t3.micro`:** On our `263.31 s` job (`$0.000761` On-Demand compute, `$0.000183` Spot compute at `$0.0025/hr`), Spot compute plus S3 PUTs (`$0.000005/PUT`) exceeds the `$0.000761` On-Demand cost once S3 PUTs exceed `115` calls (`< 2.3 s` checkpoint interval), and S3 PUTs alone exceed `$0.000761` above `152` calls (`< 1.7 s` checkpoint interval).
 3. **Extreme eviction churn (`> 243 evictions/hr` in `SIMULATED` model):** Once average time between interruptions approaches the `13.64 s` ASG replacement boot overhead, no forward progress occurs.
 
-### Computed Cost vs. Cost Explorer Billed Cost (`2026-11-22` to `2026-11-29`)
-- **Cost Explorer Billed (`ce:GetCostAndUsage` and Billing Console):** `-$0.00 USD` across `2026-11-22` through `2026-11-29` across all 12 active services (`UsageQuantity` recorded: `132.40` on Nov 23, `1457.51` on Nov 24, `319.01` on Nov 25, `739.17` on Nov 26, `37.00` on Nov 27, `32.00` on Nov 28).
-- **Cause of Gap:** AWS Free Tier and account credits netted out both the `< $0.01` EC2/S3/DynamoDB resource usage and the `~$1.20` expected gross FIS experiment charges across the 6+ injected interruption runs, and inactive cost allocation tags grouped usage under `project$` rather than `project$spot-evict`.
+### Gross Usage vs. Net Billed Cost in Cost Explorer (`2026-11-22` to `2026-11-29`)
+- **Gross Usage Cost (`RECORD_TYPE=Usage`, excluding Credits):** **`$0.3451 USD`** (`Amazon Elastic Compute Cloud - Compute: $0.1814`, `Amazon Virtual Private Cloud: $0.0905`, `EC2 - Other: $0.0467`, `AWS Cost Explorer: $0.0200`, `Amazon Simple Storage Service: $0.0062`, `Amazon DynamoDB: $0.0003`).
+- **Net Billed Cost (including Credits / Free Tier):** **`-$0.00 USD`** across all 12 active services. AWS Free Tier and promotional credits netted out both the `$0.3451` resource usage and the `~$1.20` expected gross FIS experiment charges across the 6+ injected interruption runs.
