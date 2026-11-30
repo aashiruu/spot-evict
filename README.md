@@ -88,7 +88,7 @@ sequenceDiagram
 
 ## Replay
 
-![Timeline replay of real AWS Spot interruption run stage6-D-periodic-plus-notice-165857](docs/assets/stage6-D-replay.mp4)
+![Timeline replay of real AWS Spot interruption run stage6-D-periodic-plus-notice-165857](docs/assets/stage6-D-replay.gif)
 *Generated directly from the structured JSONL event log of real AWS run `stage6-D-periodic-plus-notice-165857` using `cmd/replay/main.go`.*
 
 ## Reproduce
